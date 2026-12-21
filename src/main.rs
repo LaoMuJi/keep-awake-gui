@@ -119,6 +119,7 @@ const WM_SIZE: u32 = 0x0005;
 const WM_QUERYENDSESSION: u32 = 0x0011;
 const WM_ENDSESSION: u32 = 0x0016;
 const WM_SETFONT: u32 = 0x0030;
+const WM_SETICON: u32 = 0x0080;
 const WM_COMMAND: u32 = 0x0111;
 const WM_SYSCOMMAND: u32 = 0x0112;
 const WM_TIMER: u32 = 0x0113;
@@ -141,17 +142,27 @@ const BST_UNCHECKED: WPARAM = 0;
 const BST_CHECKED: WPARAM = 1;
 const BN_CLICKED: u16 = 0;
 
+// 图标与系统参数
+const ICON_SMALL: WPARAM = 0;
+const ICON_BIG: WPARAM = 1;
+const IMAGE_ICON: u32 = 1;
+const LR_SHARED: u32 = 0x0000_8000;
 const SW_HIDE: i32 = 0;
 const SW_SHOW: i32 = 5;
 const SW_RESTORE: i32 = 9;
 const IDC_ARROW: *const u16 = 32512usize as *const u16;
 const IDI_APPLICATION: *const u16 = 32512usize as *const u16;
+const IDI_APP_ICON: *const u16 = 1usize as *const u16;
 const COLOR_BTNFACE: i32 = 15;
 const TRANSPARENT: i32 = 1;
 const DEFAULT_CHARSET: u32 = 1;
 const CLEARTYPE_QUALITY: u32 = 5;
 const SM_CXSCREEN: i32 = 0;
 const SM_CYSCREEN: i32 = 1;
+const SM_CXICON: i32 = 11;
+const SM_CYICON: i32 = 12;
+const SM_CXSMICON: i32 = 49;
+const SM_CYSMICON: i32 = 50;
 const LOGPIXELSX: i32 = 88;
 
 // 托盘与菜单标志
@@ -177,7 +188,6 @@ const ID_CHK_SHUTDOWN: isize = 1002;
 const ID_BTN_SCREEN_OFF: isize = 1003;
 const ID_BTN_REFRESH: isize = 1004;
 const ID_LBL_STATUS: isize = 1005;
-const ID_LBL_TIP: isize = 1006;
 const TIMER_SCREEN_OFF: usize = 1;
 
 // 托盘右键菜单 ID
@@ -253,6 +263,14 @@ extern "system" {
     fn SetForegroundWindow(h_wnd: HWND) -> i32;
     fn LoadCursorW(h_instance: HINSTANCE, lp_cursor_name: *const u16) -> HCURSOR;
     fn LoadIconW(h_instance: HINSTANCE, lp_icon_name: *const u16) -> HICON;
+    fn LoadImageW(
+        h_inst: HINSTANCE,
+        name: *const u16,
+        img_type: u32,
+        cx: i32,
+        cy: i32,
+        fu_load: u32,
+    ) -> *mut c_void;
     fn SendMessageW(h_wnd: HWND, msg: u32, w_param: WPARAM, l_param: LPARAM) -> LRESULT;
     fn PostMessageW(h_wnd: HWND, msg: u32, w_param: WPARAM, l_param: LPARAM) -> i32;
     fn SetWindowTextW(h_wnd: HWND, lp_string: *const u16) -> i32;
@@ -431,7 +449,7 @@ fn tray_tooltip_text() -> String {
     } else {
         "关"
     };
-    format!("后台守护工具 | 防休眠:{} 防关机:{}", s, g)
+    format!("保持清醒 | 防休眠:{} 防关机:{}", s, g)
 }
 
 unsafe fn add_tray_icon(hwnd: HWND) {
@@ -781,24 +799,8 @@ unsafe extern "system" fn wnd_proc(
             );
             STATUS_LABEL.store(lbl_status as isize, Ordering::SeqCst);
 
-            let tip_txt = to_wide("最小化(—)缩到托盘图标 | 关闭(×)退出并恢复睡眠");
-            let lbl_tip = CreateWindowExW(
-                0,
-                lbl_cls.as_ptr(),
-                tip_txt.as_ptr(),
-                WS_CHILD | WS_VISIBLE | SS_LEFT,
-                scale(22),
-                scale(270),
-                scale(356),
-                scale(24),
-                hwnd,
-                ID_LBL_TIP as HMENU,
-                ptr::null_mut(),
-                ptr::null_mut(),
-            );
-
             if !font.is_null() {
-                for ctrl in [chk_sleep, chk_shut, btn_off, btn_refresh, lbl_status, lbl_tip] {
+                for ctrl in [chk_sleep, chk_shut, btn_off, btn_refresh, lbl_status] {
                     SendMessageW(ctrl, WM_SETFONT, font as WPARAM, 1);
                 }
             }
@@ -943,11 +945,33 @@ fn main() {
         TASKBAR_CREATED_MSG.store(RegisterWindowMessageW(tb_name.as_ptr()), Ordering::SeqCst);
 
         let h_instance = GetModuleHandleW(ptr::null());
-        let icon = LoadIconW(ptr::null_mut(), IDI_APPLICATION);
-        TRAY_ICON.store(icon as isize, Ordering::SeqCst);
+        let mut big_icon = LoadImageW(
+            h_instance,
+            IDI_APP_ICON,
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXICON),
+            GetSystemMetrics(SM_CYICON),
+            LR_SHARED,
+        ) as HICON;
+        if big_icon.is_null() {
+            big_icon = LoadIconW(ptr::null_mut(), IDI_APPLICATION);
+        }
+
+        let mut small_icon = LoadImageW(
+            h_instance,
+            IDI_APP_ICON,
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_SHARED,
+        ) as HICON;
+        if small_icon.is_null() {
+            small_icon = big_icon;
+        }
+        TRAY_ICON.store(small_icon as isize, Ordering::SeqCst);
 
         let class_name = to_wide("KeepAwakeGuiWindowClass");
-        let title = to_wide("后台守护工具");
+        let title = to_wide("保持清醒");
 
         let wc = WNDCLASSW {
             style: 0,
@@ -955,7 +979,7 @@ fn main() {
             cb_cls_extra: 0,
             cb_wnd_extra: 0,
             h_instance,
-            h_icon: icon,
+            h_icon: big_icon,
             h_cursor: LoadCursorW(ptr::null_mut(), IDC_ARROW),
             hbr_background: (COLOR_BTNFACE + 1) as HBRUSH,
             lpsz_menu_name: ptr::null(),
@@ -971,7 +995,7 @@ fn main() {
             left: 0,
             top: 0,
             right: scale(400),
-            bottom: scale(310),
+            bottom: scale(280),
         };
         AdjustWindowRectEx(&mut rc, style, 0, 0);
         let win_w = rc.right - rc.left;
@@ -997,6 +1021,9 @@ fn main() {
         if hwnd.is_null() {
             return;
         }
+
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG, big_icon as LPARAM);
+        SendMessageW(hwnd, WM_SETICON, ICON_SMALL, small_icon as LPARAM);
 
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
