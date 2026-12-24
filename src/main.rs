@@ -125,6 +125,20 @@ struct TOKEN_PRIVILEGES {
     privileges: [LUID_AND_ATTRIBUTES; 1],
 }
 
+#[repr(C)]
+struct REASON_CONTEXT {
+    version: u32,
+    flags: u32,
+    simple_reason_string: *const u16,
+}
+
+#[derive(Clone, Copy)]
+struct DisplayTimeoutBackup {
+    scheme_guid: GUID,
+    ac_seconds: u32,
+    dc_seconds: u32,
+}
+
 // 实例与窗口标识
 const CLASS_NAME: &str = "KeepAwakeGuiWindowClass";
 const SINGLE_INSTANCE_MUTEX: &str = "Local\\KeepAwakeGui_SingleInstance_Mutex_9F3A7B1C";
@@ -162,17 +176,38 @@ const GUID_CONSOLE_DISPLAY_STATE: GUID = GUID {
     data3: 0x47A0,
     data4: [0x8F, 0x24, 0xC2, 0x8D, 0x93, 0x6F, 0xDA, 0x47],
 };
+const GUID_VIDEO_SUBGROUP: GUID = GUID {
+    data1: 0x7516_B95F,
+    data2: 0xF776,
+    data3: 0x4464,
+    data4: [0x8C, 0x53, 0x06, 0x16, 0x7F, 0x40, 0xCC, 0x99],
+};
+const GUID_VIDEO_POWERDOWN_TIMEOUT: GUID = GUID {
+    data1: 0x3C0B_C021,
+    data2: 0xC8A8,
+    data3: 0x4E07,
+    data4: [0xA9, 0x73, 0x6B, 0x14, 0xCB, 0xCB, 0x2B, 0x7E],
+};
 
-// COM 常量
+// COM 与音频常量
 const COINIT_APARTMENTTHREADED: u32 = 0x2;
 const CLSCTX_INPROC_SERVER: u32 = 0x1;
 const CLSCTX_ALL: u32 = 0x17;
 const E_RENDER: u32 = 0;
 const E_CONSOLE: u32 = 0;
+const DEVICE_STATE_ACTIVE: u32 = 0x0000_0001;
+const HRESULT_ERROR_NOT_FOUND: i32 = 0x8007_0490u32 as i32;
+const MAX_UNMUTE_RETRIES: u32 = 20;
+const UNMUTE_RETRY_MS: u32 = 1000;
 
 // 电源与关机常量
 const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
 const ES_CONTINUOUS: u32 = 0x8000_0000;
+const POWER_REQUEST_CONTEXT_VERSION: u32 = 0;
+const POWER_REQUEST_CONTEXT_SIMPLE_STRING: u32 = 0x0000_0001;
+const POWER_REQUEST_SYSTEM_REQUIRED: i32 = 1;
+const INVALID_HANDLE_VALUE: HANDLE = -1isize as HANDLE;
+
 const DEVICE_NOTIFY_WINDOW_HANDLE: u32 = 0x0000_0000;
 const PBT_APMRESUMESUSPEND: WPARAM = 0x0007;
 const PBT_APMRESUMEAUTOMATIC: WPARAM = 0x0012;
@@ -291,21 +326,22 @@ const ID_CHK_SLEEP: isize = 1001;
 const ID_CHK_SHUTDOWN: isize = 1002;
 const ID_CHK_MUTE_OFF: isize = 1003;
 const ID_BTN_SCREEN_OFF: isize = 1004;
-const ID_BTN_REFRESH: isize = 1005;
-const ID_GRP_SCHED: isize = 1006;
-const ID_RADIO_COUNTDOWN: isize = 1007;
-const ID_RADIO_AT_TIME: isize = 1008;
-const ID_EDIT_CD_HOUR: isize = 1009;
-const ID_EDIT_CD_MIN: isize = 1010;
-const ID_EDIT_AT_HOUR: isize = 1011;
-const ID_EDIT_AT_MIN: isize = 1012;
-const ID_BTN_SCHED_START: isize = 1013;
-const ID_BTN_SCHED_CANCEL: isize = 1014;
-const ID_LBL_SCHED_STATUS: isize = 1015;
-const ID_LBL_STATUS: isize = 1016;
+const ID_GRP_SCHED: isize = 1005;
+const ID_RADIO_COUNTDOWN: isize = 1006;
+const ID_RADIO_AT_TIME: isize = 1007;
+const ID_EDIT_CD_HOUR: isize = 1008;
+const ID_EDIT_CD_MIN: isize = 1009;
+const ID_EDIT_AT_HOUR: isize = 1010;
+const ID_EDIT_AT_MIN: isize = 1011;
+const ID_BTN_SCHED_START: isize = 1012;
+const ID_BTN_SCHED_CANCEL: isize = 1013;
+const ID_LBL_SCHED_STATUS: isize = 1014;
+const ID_LBL_STATUS: isize = 1015;
 
 const TIMER_SCREEN_OFF: usize = 1;
 const TIMER_SHUTDOWN_TICK: usize = 2;
+const TIMER_UNMUTE_RETRY: usize = 3;
+const TIMER_SCREEN_OFF_VERIFY: usize = 4;
 
 // 托盘右键菜单 ID
 const ID_MENU_SHOW: usize = 2001;
@@ -313,15 +349,8 @@ const ID_MENU_TOGGLE_SLEEP: usize = 2002;
 const ID_MENU_TOGGLE_SHUTDOWN: usize = 2003;
 const ID_MENU_TOGGLE_MUTE_OFF: usize = 2004;
 const ID_MENU_SCREEN_OFF: usize = 2005;
-const ID_MENU_REFRESH: usize = 2006;
-const ID_MENU_CANCEL_SCHED: usize = 2007;
-const ID_MENU_EXIT: usize = 2008;
-
-// 健康状态码
-const STATE_OFF: u8 = 0;
-const STATE_OK: u8 = 1;
-const STATE_REPAIRED: u8 = 2;
-const STATE_FAILED: u8 = 3;
+const ID_MENU_CANCEL_SCHED: usize = 2006;
+const ID_MENU_EXIT: usize = 2007;
 
 // 全局状态
 static PREVENT_SLEEP: AtomicBool = AtomicBool::new(false);
@@ -329,11 +358,12 @@ static PREVENT_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 static ALLOW_SELF_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 static MUTE_ON_SCREEN_OFF: AtomicBool = AtomicBool::new(true);
 static MUTED_BY_APP: AtomicBool = AtomicBool::new(false);
+static UNMUTE_PENDING: AtomicBool = AtomicBool::new(false);
+static UNMUTE_RETRY_COUNT: AtomicU32 = AtomicU32::new(0);
 static SCREEN_SAW_OFF: AtomicBool = AtomicBool::new(false);
+static SCREEN_OFF_VERIFY_STAGE: AtomicU8 = AtomicU8::new(0); // 0=无, 1=等原生息屏, 2=等兜底关屏
 static SCREEN_OFF_TRIGGER_TICK: AtomicU64 = AtomicU64::new(0);
 
-static SLEEP_HEALTH: AtomicU8 = AtomicU8::new(STATE_OFF);
-static SHUTDOWN_HEALTH: AtomicU8 = AtomicU8::new(STATE_OFF);
 static SCHED_MODE: AtomicU8 = AtomicU8::new(0); // 0 = 倒计时, 1 = 指定未来时间
 static SHUTDOWN_TARGET_FT: AtomicU64 = AtomicU64::new(0);
 static LAST_TOOLTIP_MIN: AtomicU64 = AtomicU64::new(u64::MAX);
@@ -355,17 +385,23 @@ static STATUS_LABEL: AtomicIsize = AtomicIsize::new(0);
 static FONT_HANDLE: AtomicIsize = AtomicIsize::new(0);
 static TRAY_ICON: AtomicIsize = AtomicIsize::new(0);
 static POWER_NOTIFY_HANDLE: AtomicIsize = AtomicIsize::new(0);
+static SYSTEM_POWER_REQ: AtomicIsize = AtomicIsize::new(0);
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 static SHOW_EXISTING_MSG: AtomicU32 = AtomicU32::new(0);
 static DPI_VALUE: AtomicI32 = AtomicI32::new(96);
 
-static LAST_CHECK: Mutex<String> = Mutex::new(String::new());
 static LAST_EVENT: Mutex<String> = Mutex::new(String::new());
 static SCHED_TARGET_TEXT: Mutex<String> = Mutex::new(String::new());
+static MUTED_DEVICE_ID: Mutex<Option<String>> = Mutex::new(None);
+static PENDING_UNMUTE_REASON: Mutex<String> = Mutex::new(String::new());
+static DISPLAY_TIMEOUT_BACKUP: Mutex<Option<DisplayTimeoutBackup>> = Mutex::new(None);
 
 #[link(name = "kernel32")]
 extern "system" {
     fn SetThreadExecutionState(es_flags: u32) -> u32;
+    fn PowerCreateRequest(context: *const REASON_CONTEXT) -> HANDLE;
+    fn PowerSetRequest(power_request: HANDLE, request_type: i32) -> i32;
+    fn PowerClearRequest(power_request: HANDLE, request_type: i32) -> i32;
     fn GetModuleHandleW(lp_module_name: *const u16) -> HINSTANCE;
     fn GetLocalTime(lp_system_time: *mut SYSTEMTIME);
     fn SystemTimeToFileTime(lp_system_time: *const SYSTEMTIME, lp_file_time: *mut FILETIME) -> i32;
@@ -377,9 +413,44 @@ extern "system" {
         lp_name: *const u16,
     ) -> HANDLE;
     fn CloseHandle(h_object: HANDLE) -> i32;
+    fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
     fn GetLastError() -> u32;
     fn GetCurrentProcess() -> HANDLE;
     fn Sleep(dw_milliseconds: u32);
+}
+
+#[link(name = "powrprof")]
+extern "system" {
+    fn PowerGetActiveScheme(user_root_power_key: *mut c_void, active_policy_guid: *mut *mut GUID) -> u32;
+    fn PowerReadACValueIndex(
+        root_power_key: *mut c_void,
+        scheme_guid: *const GUID,
+        sub_group_of_power_settings_guid: *const GUID,
+        power_setting_guid: *const GUID,
+        ac_value_index: *mut u32,
+    ) -> u32;
+    fn PowerReadDCValueIndex(
+        root_power_key: *mut c_void,
+        scheme_guid: *const GUID,
+        sub_group_of_power_settings_guid: *const GUID,
+        power_setting_guid: *const GUID,
+        dc_value_index: *mut u32,
+    ) -> u32;
+    fn PowerWriteACValueIndex(
+        root_power_key: *mut c_void,
+        scheme_guid: *const GUID,
+        sub_group_of_power_settings_guid: *const GUID,
+        power_setting_guid: *const GUID,
+        ac_value_index: u32,
+    ) -> u32;
+    fn PowerWriteDCValueIndex(
+        root_power_key: *mut c_void,
+        scheme_guid: *const GUID,
+        sub_group_of_power_settings_guid: *const GUID,
+        power_setting_guid: *const GUID,
+        dc_value_index: u32,
+    ) -> u32;
+    fn PowerSetActiveScheme(user_root_power_key: *mut c_void, scheme_guid: *const GUID) -> u32;
 }
 
 #[link(name = "user32")]
@@ -440,11 +511,6 @@ extern "system" {
     fn SetWindowTextW(h_wnd: HWND, lp_string: *const u16) -> i32;
     fn ShutdownBlockReasonCreate(h_wnd: HWND, pwsz_reason: *const u16) -> i32;
     fn ShutdownBlockReasonDestroy(h_wnd: HWND) -> i32;
-    fn ShutdownBlockReasonQuery(
-        h_wnd: HWND,
-        pwsz_buff: *mut u16,
-        pcch_buff: *mut u32,
-    ) -> i32;
     fn SetTimer(
         h_wnd: HWND,
         n_id_event: usize,
@@ -525,6 +591,7 @@ extern "system" {
 extern "system" {
     fn CoInitializeEx(pv_reserved: *mut c_void, dw_co_init: u32) -> i32;
     fn CoUninitialize();
+    fn CoTaskMemFree(pv: *mut c_void);
     fn CoCreateInstance(
         rclsid: *const GUID,
         p_unk_outer: *mut c_void,
@@ -560,6 +627,12 @@ enum EditNum {
     Empty,
     Value(u32),
     Invalid,
+}
+
+#[derive(Clone, Copy)]
+enum UnmuteMode {
+    AutoRetry,
+    FinalBestEffort,
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -655,20 +728,6 @@ fn format_target_label(now_st: &SYSTEMTIME, now_ft: u64, target_st: &SYSTEMTIME)
     )
 }
 
-fn set_last_check(text: String) {
-    let mut guard = LAST_CHECK.lock().unwrap_or_else(|e| e.into_inner());
-    *guard = text;
-}
-
-fn get_last_check() -> String {
-    let guard = LAST_CHECK.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.is_empty() {
-        "尚未检测".to_string()
-    } else {
-        guard.clone()
-    }
-}
-
 fn set_last_event(text: String) {
     let mut guard = LAST_EVENT.lock().unwrap_or_else(|e| e.into_inner());
     *guard = text;
@@ -677,7 +736,7 @@ fn set_last_event(text: String) {
 fn get_last_event() -> String {
     let guard = LAST_EVENT.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_empty() {
-        "无失效记录".to_string()
+        "无".to_string()
     } else {
         guard.clone()
     }
@@ -693,17 +752,43 @@ fn get_sched_target_text() -> String {
     guard.clone()
 }
 
-fn health_text(code: u8) -> &'static str {
-    match code {
-        STATE_OK => "已开启（正常）",
-        STATE_REPAIRED => "已开启（曾失效，已自动恢复）",
-        STATE_FAILED => "异常（开启或恢复失败）",
-        _ => "已关闭",
+fn set_muted_device_id(id: Option<String>) {
+    let mut guard = MUTED_DEVICE_ID.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = id;
+}
+
+fn get_muted_device_id() -> Option<String> {
+    let guard = MUTED_DEVICE_ID.lock().unwrap_or_else(|e| e.into_inner());
+    guard.clone()
+}
+
+fn set_pending_unmute_reason(reason: &str) {
+    let mut guard = PENDING_UNMUTE_REASON.lock().unwrap_or_else(|e| e.into_inner());
+    guard.clear();
+    guard.push_str(reason);
+}
+
+fn get_pending_unmute_reason() -> String {
+    let guard = PENDING_UNMUTE_REASON.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_empty() {
+        "屏幕已点亮，自动恢复声音".to_string()
+    } else {
+        guard.clone()
+    }
+}
+
+fn format_audio_err(prefix: &str, hr: i32) -> String {
+    if hr == HRESULT_ERROR_NOT_FOUND {
+        format!("{}：未找到默认播放设备（0x{:08X}）", prefix, hr as u32)
+    } else {
+        format!("{}（0x{:08X}）", prefix, hr as u32)
     }
 }
 
 fn mute_status_text() -> &'static str {
-    if MUTED_BY_APP.load(Ordering::SeqCst) {
+    if UNMUTE_PENDING.load(Ordering::SeqCst) {
+        "待恢复声音（等待设备就绪）"
+    } else if MUTED_BY_APP.load(Ordering::SeqCst) {
         "静音中（亮屏后自动恢复）"
     } else if MUTE_ON_SCREEN_OFF.load(Ordering::SeqCst) {
         "已开启（点击关屏时静音）"
@@ -717,11 +802,20 @@ fn refresh_status_label() {
     if lbl.is_null() {
         return;
     }
+    let sleep_txt = if PREVENT_SLEEP.load(Ordering::SeqCst) {
+        "已开启（后台任务正常跑）"
+    } else {
+        "已关闭"
+    };
+    let shut_txt = if PREVENT_SHUTDOWN.load(Ordering::SeqCst) {
+        "已开启（关机时会拦截并提示）"
+    } else {
+        "已关闭"
+    };
     let text = format!(
-        "检测时间：{}\r\n• 禁止休眠 / 睡眠：{}\r\n• 禁止关机 / 重启：{}\r\n• 关屏自动静音：{}\r\n最近记录：{}",
-        get_last_check(),
-        health_text(SLEEP_HEALTH.load(Ordering::SeqCst)),
-        health_text(SHUTDOWN_HEALTH.load(Ordering::SeqCst)),
+        "• 禁止休眠 / 睡眠：{}\r\n• 禁止关机 / 重启：{}\r\n• 关屏自动静音：{}\r\n最近记录：{}",
+        sleep_txt,
+        shut_txt,
         mute_status_text(),
         get_last_event(),
     );
@@ -762,6 +856,137 @@ unsafe fn warn_box(hwnd: HWND, text: &str) {
     MessageBoxW(hwnd, msg.as_ptr(), cap.as_ptr(), MB_OK | MB_ICONWARNING);
 }
 
+// 电源方案显示器超时临时修改与还原（用于让系统真正切断背光 D3）
+unsafe fn set_temp_display_timeout_1s() -> bool {
+    let existing = {
+        let guard = DISPLAY_TIMEOUT_BACKUP
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard
+    };
+
+    let backup = match existing {
+        Some(b) => b,
+        None => {
+            let mut active_ptr: *mut GUID = ptr::null_mut();
+            if PowerGetActiveScheme(ptr::null_mut(), &mut active_ptr) != ERROR_SUCCESS
+                || active_ptr.is_null()
+            {
+                return false;
+            }
+            let scheme_guid = *active_ptr;
+            LocalFree(active_ptr as *mut c_void);
+
+            let mut ac_seconds = 0u32;
+            let mut dc_seconds = 0u32;
+            if PowerReadACValueIndex(
+                ptr::null_mut(),
+                &scheme_guid,
+                &GUID_VIDEO_SUBGROUP,
+                &GUID_VIDEO_POWERDOWN_TIMEOUT,
+                &mut ac_seconds,
+            ) != ERROR_SUCCESS
+            {
+                return false;
+            }
+            if PowerReadDCValueIndex(
+                ptr::null_mut(),
+                &scheme_guid,
+                &GUID_VIDEO_SUBGROUP,
+                &GUID_VIDEO_POWERDOWN_TIMEOUT,
+                &mut dc_seconds,
+            ) != ERROR_SUCCESS
+            {
+                return false;
+            }
+
+            DisplayTimeoutBackup {
+                scheme_guid,
+                ac_seconds,
+                dc_seconds,
+            }
+        }
+    };
+
+    if PowerWriteACValueIndex(
+        ptr::null_mut(),
+        &backup.scheme_guid,
+        &GUID_VIDEO_SUBGROUP,
+        &GUID_VIDEO_POWERDOWN_TIMEOUT,
+        1,
+    ) != ERROR_SUCCESS
+    {
+        return false;
+    }
+    if PowerWriteDCValueIndex(
+        ptr::null_mut(),
+        &backup.scheme_guid,
+        &GUID_VIDEO_SUBGROUP,
+        &GUID_VIDEO_POWERDOWN_TIMEOUT,
+        1,
+    ) != ERROR_SUCCESS
+    {
+        let _ = PowerWriteACValueIndex(
+            ptr::null_mut(),
+            &backup.scheme_guid,
+            &GUID_VIDEO_SUBGROUP,
+            &GUID_VIDEO_POWERDOWN_TIMEOUT,
+            backup.ac_seconds,
+        );
+        return false;
+    }
+
+    if PowerSetActiveScheme(ptr::null_mut(), &backup.scheme_guid) != ERROR_SUCCESS {
+        let _ = PowerWriteACValueIndex(
+            ptr::null_mut(),
+            &backup.scheme_guid,
+            &GUID_VIDEO_SUBGROUP,
+            &GUID_VIDEO_POWERDOWN_TIMEOUT,
+            backup.ac_seconds,
+        );
+        let _ = PowerWriteDCValueIndex(
+            ptr::null_mut(),
+            &backup.scheme_guid,
+            &GUID_VIDEO_SUBGROUP,
+            &GUID_VIDEO_POWERDOWN_TIMEOUT,
+            backup.dc_seconds,
+        );
+        return false;
+    }
+
+    let mut guard = DISPLAY_TIMEOUT_BACKUP
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = Some(backup);
+    true
+}
+
+unsafe fn restore_display_timeout() {
+    let backup = {
+        let mut guard = DISPLAY_TIMEOUT_BACKUP
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.take()
+    };
+    if let Some(b) = backup {
+        let _ = PowerWriteACValueIndex(
+            ptr::null_mut(),
+            &b.scheme_guid,
+            &GUID_VIDEO_SUBGROUP,
+            &GUID_VIDEO_POWERDOWN_TIMEOUT,
+            b.ac_seconds,
+        );
+        let _ = PowerWriteDCValueIndex(
+            ptr::null_mut(),
+            &b.scheme_guid,
+            &GUID_VIDEO_SUBGROUP,
+            &GUID_VIDEO_POWERDOWN_TIMEOUT,
+            b.dc_seconds,
+        );
+        let _ = PowerSetActiveScheme(ptr::null_mut(), &b.scheme_guid);
+    }
+}
+
 // Core Audio COM 静音控制
 unsafe fn com_release(obj: *mut c_void) {
     if !obj.is_null() {
@@ -772,9 +997,43 @@ unsafe fn com_release(obj: *mut c_void) {
     }
 }
 
-unsafe fn with_endpoint_volume<F, R>(f: F) -> Result<R, i32>
+unsafe fn get_device_id(device: *mut c_void) -> Option<String> {
+    let mut id_ptr: *mut u16 = ptr::null_mut();
+    let dev_vtbl = *(device as *const *const *const c_void);
+    let get_id: unsafe extern "system" fn(*mut c_void, *mut *mut u16) -> i32 =
+        mem::transmute(*dev_vtbl.add(5));
+    if get_id(device, &mut id_ptr) < 0 || id_ptr.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    while len < 4096 && *id_ptr.add(len) != 0 {
+        len += 1;
+    }
+    let id = String::from_utf16_lossy(std::slice::from_raw_parts(id_ptr, len));
+    CoTaskMemFree(id_ptr as *mut c_void);
+    if id.is_empty() {
+        None
+    } else {
+        Some(id)
+    }
+}
+
+unsafe fn get_device_state(device: *mut c_void) -> Result<u32, i32> {
+    let mut state: u32 = 0;
+    let dev_vtbl = *(device as *const *const *const c_void);
+    let get_state: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
+        mem::transmute(*dev_vtbl.add(6));
+    let hr = get_state(device, &mut state);
+    if hr < 0 {
+        Err(hr)
+    } else {
+        Ok(state)
+    }
+}
+
+unsafe fn with_endpoint_volume<F, R>(device_id: Option<&str>, f: F) -> Result<R, i32>
 where
-    F: FnOnce(*mut c_void) -> Result<R, i32>,
+    F: FnOnce(*mut c_void, *mut c_void) -> Result<R, i32>,
 {
     let mut enumerator: *mut c_void = ptr::null_mut();
     let hr = CoCreateInstance(
@@ -790,9 +1049,26 @@ where
 
     let mut device: *mut c_void = ptr::null_mut();
     let enum_vtbl = *(enumerator as *const *const *const c_void);
-    let get_default: unsafe extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> i32 =
-        mem::transmute(*enum_vtbl.add(4));
-    let hr_dev = get_default(enumerator, E_RENDER, E_CONSOLE, &mut device);
+    let hr_dev = match device_id {
+        Some(id) => {
+            let wide_id = to_wide(id);
+            let get_device: unsafe extern "system" fn(
+                *mut c_void,
+                *const u16,
+                *mut *mut c_void,
+            ) -> i32 = mem::transmute(*enum_vtbl.add(5));
+            get_device(enumerator, wide_id.as_ptr(), &mut device)
+        }
+        None => {
+            let get_default: unsafe extern "system" fn(
+                *mut c_void,
+                u32,
+                u32,
+                *mut *mut c_void,
+            ) -> i32 = mem::transmute(*enum_vtbl.add(4));
+            get_default(enumerator, E_RENDER, E_CONSOLE, &mut device)
+        }
+    };
     if hr_dev < 0 || device.is_null() {
         com_release(enumerator);
         return Err(hr_dev);
@@ -820,80 +1096,142 @@ where
         return Err(hr_act);
     }
 
-    let result = f(volume);
+    let result = f(device, volume);
     com_release(volume);
     com_release(device);
     com_release(enumerator);
     result
 }
 
-unsafe fn get_default_audio_mute() -> Result<bool, i32> {
-    with_endpoint_volume(|vol| {
+unsafe fn mute_for_screen_off(hwnd: HWND) -> bool {
+    if !MUTE_ON_SCREEN_OFF.load(Ordering::SeqCst) {
+        return false;
+    }
+    KillTimer(hwnd, TIMER_UNMUTE_RETRY);
+    if MUTED_BY_APP.load(Ordering::SeqCst) && !UNMUTE_PENDING.load(Ordering::SeqCst) {
+        return true;
+    }
+
+    let prev_pending = UNMUTE_PENDING.load(Ordering::SeqCst);
+    let prev_id = get_muted_device_id();
+    match with_endpoint_volume(None, |device, vol| {
         let mut muted: i32 = 0;
         let vtbl = *(vol as *const *const *const c_void);
         let get_mute: unsafe extern "system" fn(*mut c_void, *mut i32) -> i32 =
             mem::transmute(*vtbl.add(15));
         let hr = get_mute(vol, &mut muted);
         if hr < 0 {
-            Err(hr)
-        } else {
-            Ok(muted != 0)
+            return Err(hr);
         }
-    })
+        let dev_id = get_device_id(device);
+        if muted != 0 {
+            return Ok((false, dev_id));
+        }
+        let set_mute: unsafe extern "system" fn(*mut c_void, i32, *const GUID) -> i32 =
+            mem::transmute(*vtbl.add(14));
+        let hr_set = set_mute(vol, 1, &GUID_NULL);
+        if hr_set < 0 {
+            return Err(hr_set);
+        }
+        Ok((true, dev_id))
+    }) {
+        Ok((true, dev_id)) => {
+            MUTED_BY_APP.store(true, Ordering::SeqCst);
+            UNMUTE_PENDING.store(false, Ordering::SeqCst);
+            UNMUTE_RETRY_COUNT.store(0, Ordering::SeqCst);
+            set_muted_device_id(dev_id);
+            true
+        }
+        Ok((false, dev_id)) => {
+            if prev_pending && prev_id.is_some() && prev_id == dev_id {
+                UNMUTE_PENDING.store(false, Ordering::SeqCst);
+                UNMUTE_RETRY_COUNT.store(0, Ordering::SeqCst);
+                true
+            } else {
+                // 关屏前本来就静音，亮屏时不误开声音
+                if prev_pending {
+                    MUTED_BY_APP.store(false, Ordering::SeqCst);
+                    UNMUTE_PENDING.store(false, Ordering::SeqCst);
+                    UNMUTE_RETRY_COUNT.store(0, Ordering::SeqCst);
+                    set_muted_device_id(None);
+                }
+                false
+            }
+        }
+        Err(hr) => {
+            set_last_event(format!("{} {}", now_hms(), format_audio_err("自动静音失败", hr)));
+            false
+        }
+    }
 }
 
-unsafe fn set_default_audio_mute(muted: bool) -> Result<(), i32> {
-    with_endpoint_volume(|vol| {
+unsafe fn restore_mute_if_needed(hwnd: HWND, reason: &str, mode: UnmuteMode) {
+    if !MUTED_BY_APP.load(Ordering::SeqCst) {
+        return;
+    }
+
+    let saved_id = get_muted_device_id();
+    let res = with_endpoint_volume(saved_id.as_deref(), |device, vol| {
+        if saved_id.is_some() {
+            let state = get_device_state(device)?;
+            if state != DEVICE_STATE_ACTIVE {
+                return Err(HRESULT_ERROR_NOT_FOUND);
+            }
+        }
         let vtbl = *(vol as *const *const *const c_void);
         let set_mute: unsafe extern "system" fn(*mut c_void, i32, *const GUID) -> i32 =
             mem::transmute(*vtbl.add(14));
-        let hr = set_mute(vol, if muted { 1 } else { 0 }, &GUID_NULL);
+        let hr = set_mute(vol, 0, &GUID_NULL);
         if hr < 0 {
             Err(hr)
         } else {
             Ok(())
         }
-    })
-}
+    });
 
-unsafe fn mute_for_screen_off() -> bool {
-    if !MUTE_ON_SCREEN_OFF.load(Ordering::SeqCst) {
-        return false;
-    }
-    if MUTED_BY_APP.load(Ordering::SeqCst) {
-        return true;
-    }
-    match get_default_audio_mute() {
-        Ok(true) => {
-            // 关屏前本来就静音，亮屏时不误开声音
-            false
-        }
-        Ok(false) => match set_default_audio_mute(true) {
-            Ok(()) => {
-                MUTED_BY_APP.store(true, Ordering::SeqCst);
-                true
+    match res {
+        Ok(()) => {
+            KillTimer(hwnd, TIMER_UNMUTE_RETRY);
+            MUTED_BY_APP.store(false, Ordering::SeqCst);
+            UNMUTE_PENDING.store(false, Ordering::SeqCst);
+            let tries = UNMUTE_RETRY_COUNT.swap(0, Ordering::SeqCst);
+            set_muted_device_id(None);
+            if tries > 0 {
+                set_last_event(format!("{} {}（等待设备重试 {} 次）", now_hms(), reason, tries));
+            } else {
+                set_last_event(format!("{} {}", now_hms(), reason));
             }
-            Err(hr) => {
-                set_last_event(format!("{} 自动静音失败（0x{:08X}）", now_hms(), hr as u32));
-                false
+        }
+        Err(hr) => match mode {
+            UnmuteMode::AutoRetry => {
+                set_pending_unmute_reason(reason);
+                UNMUTE_PENDING.store(true, Ordering::SeqCst);
+                let attempt = UNMUTE_RETRY_COUNT.fetch_add(1, Ordering::SeqCst) + 1;
+                if attempt <= MAX_UNMUTE_RETRIES {
+                    SetTimer(hwnd, TIMER_UNMUTE_RETRY, UNMUTE_RETRY_MS, ptr::null());
+                    set_last_event(format!(
+                        "{} 恢复声音等待设备就绪（{}/{}，0x{:08X}）",
+                        now_hms(),
+                        attempt,
+                        MAX_UNMUTE_RETRIES,
+                        hr as u32
+                    ));
+                } else {
+                    KillTimer(hwnd, TIMER_UNMUTE_RETRY);
+                    set_last_event(format!("{} {}", now_hms(), format_audio_err("恢复声音失败", hr)));
+                }
+            }
+            UnmuteMode::FinalBestEffort => {
+                KillTimer(hwnd, TIMER_UNMUTE_RETRY);
+                MUTED_BY_APP.store(false, Ordering::SeqCst);
+                UNMUTE_PENDING.store(false, Ordering::SeqCst);
+                UNMUTE_RETRY_COUNT.store(0, Ordering::SeqCst);
+                set_muted_device_id(None);
+                set_last_event(format!("{} {}", now_hms(), format_audio_err("恢复声音失败", hr)));
             }
         },
-        Err(hr) => {
-            set_last_event(format!("{} 读取音频状态失败（0x{:08X}）", now_hms(), hr as u32));
-            false
-        }
     }
-}
-
-unsafe fn restore_mute_if_needed(reason: &str) {
-    if MUTED_BY_APP.swap(false, Ordering::SeqCst) {
-        SCREEN_SAW_OFF.store(false, Ordering::SeqCst);
-        match set_default_audio_mute(false) {
-            Ok(()) => set_last_event(format!("{} {}", now_hms(), reason)),
-            Err(hr) => set_last_event(format!("{} 恢复声音失败（0x{:08X}）", now_hms(), hr as u32)),
-        }
-        refresh_status_label();
-    }
+    refresh_status_label();
 }
 
 // 托盘与窗口操作
@@ -986,6 +1324,33 @@ unsafe fn set_checkbox_ui(hwnd: HWND, checked: bool) {
 }
 
 // 电源守护逻辑
+unsafe fn set_system_power_request(enable: bool) {
+    if enable {
+        let mut req = SYSTEM_POWER_REQ.load(Ordering::SeqCst) as HANDLE;
+        if req.is_null() || req == INVALID_HANDLE_VALUE {
+            let reason = to_wide("保持清醒正在保护后台任务运行");
+            let ctx = REASON_CONTEXT {
+                version: POWER_REQUEST_CONTEXT_VERSION,
+                flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+                simple_reason_string: reason.as_ptr(),
+            };
+            req = PowerCreateRequest(&ctx);
+            if !req.is_null() && req != INVALID_HANDLE_VALUE {
+                SYSTEM_POWER_REQ.store(req as isize, Ordering::SeqCst);
+            } else {
+                return;
+            }
+        }
+        PowerSetRequest(req, POWER_REQUEST_SYSTEM_REQUIRED);
+    } else {
+        let req = SYSTEM_POWER_REQ.swap(0, Ordering::SeqCst) as HANDLE;
+        if !req.is_null() && req != INVALID_HANDLE_VALUE {
+            PowerClearRequest(req, POWER_REQUEST_SYSTEM_REQUIRED);
+            CloseHandle(req);
+        }
+    }
+}
+
 unsafe fn apply_sleep_state(hwnd: HWND, enable: bool) -> bool {
     let flags = if enable {
         ES_CONTINUOUS | ES_SYSTEM_REQUIRED
@@ -994,7 +1359,6 @@ unsafe fn apply_sleep_state(hwnd: HWND, enable: bool) -> bool {
     };
     let res = SetThreadExecutionState(flags);
     if res == 0 {
-        SLEEP_HEALTH.store(STATE_FAILED, Ordering::SeqCst);
         set_last_event(format!("{} 调用防休眠 API 失败", now_hms()));
         set_checkbox_ui(
             CHK_SLEEP_HWND.load(Ordering::SeqCst) as HWND,
@@ -1004,8 +1368,8 @@ unsafe fn apply_sleep_state(hwnd: HWND, enable: bool) -> bool {
         return false;
     }
 
+    set_system_power_request(enable);
     PREVENT_SLEEP.store(enable, Ordering::SeqCst);
-    SLEEP_HEALTH.store(if enable { STATE_OK } else { STATE_OFF }, Ordering::SeqCst);
     set_checkbox_ui(CHK_SLEEP_HWND.load(Ordering::SeqCst) as HWND, enable);
     update_tray_tooltip(hwnd);
     refresh_status_label();
@@ -1016,7 +1380,6 @@ unsafe fn apply_shutdown_state(hwnd: HWND, enable: bool) -> bool {
     if enable {
         let reason = to_wide(SHUTDOWN_REASON);
         if ShutdownBlockReasonCreate(hwnd, reason.as_ptr()) == 0 {
-            SHUTDOWN_HEALTH.store(STATE_FAILED, Ordering::SeqCst);
             set_last_event(format!("{} 注册关机拦截失败", now_hms()));
             set_checkbox_ui(
                 CHK_SHUTDOWN_HWND.load(Ordering::SeqCst) as HWND,
@@ -1030,75 +1393,69 @@ unsafe fn apply_shutdown_state(hwnd: HWND, enable: bool) -> bool {
     }
 
     PREVENT_SHUTDOWN.store(enable, Ordering::SeqCst);
-    SHUTDOWN_HEALTH.store(if enable { STATE_OK } else { STATE_OFF }, Ordering::SeqCst);
     set_checkbox_ui(CHK_SHUTDOWN_HWND.load(Ordering::SeqCst) as HWND, enable);
     update_tray_tooltip(hwnd);
     refresh_status_label();
     true
 }
 
-unsafe fn check_and_repair(hwnd: HWND, source: &str) {
-    let ts = now_hms();
-    let mut notes: Vec<&str> = Vec::new();
+unsafe fn trigger_screen_off(hwnd: HWND) {
+    KillTimer(hwnd, TIMER_SCREEN_OFF);
+    KillTimer(hwnd, TIMER_SCREEN_OFF_VERIFY);
+    let muted_now = mute_for_screen_off(hwnd);
+    SCREEN_SAW_OFF.store(false, Ordering::SeqCst);
+    SCREEN_OFF_VERIFY_STAGE.store(0, Ordering::SeqCst);
+    SCREEN_OFF_TRIGGER_TICK.store(GetTickCount64(), Ordering::SeqCst);
 
-    if PREVENT_SLEEP.load(Ordering::SeqCst) {
-        let prev = SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
-        if prev == 0 {
-            SLEEP_HEALTH.store(STATE_FAILED, Ordering::SeqCst);
-            notes.push("防休眠检测/恢复失败");
-        } else if (prev & ES_SYSTEM_REQUIRED) != 0 {
-            SLEEP_HEALTH.store(STATE_OK, Ordering::SeqCst);
-        } else {
-            SLEEP_HEALTH.store(STATE_REPAIRED, Ordering::SeqCst);
-            notes.push("防休眠已失效，已自动恢复");
-        }
+    if muted_now {
+        set_last_event(format!("{} 1 秒后关闭屏幕（已自动静音，请松开鼠标/键盘）", now_hms()));
     } else {
-        SLEEP_HEALTH.store(STATE_OFF, Ordering::SeqCst);
+        set_last_event(format!("{} 1 秒后关闭屏幕（请松开鼠标/键盘）", now_hms()));
     }
-
-    if PREVENT_SHUTDOWN.load(Ordering::SeqCst) {
-        let mut buf = [0u16; 256];
-        let mut len = buf.len() as u32;
-        let ok = ShutdownBlockReasonQuery(hwnd, buf.as_mut_ptr(), &mut len);
-        if ok != 0 && len > 0 && buf[0] != 0 {
-            SHUTDOWN_HEALTH.store(STATE_OK, Ordering::SeqCst);
-        } else {
-            let reason = to_wide(SHUTDOWN_REASON);
-            if ShutdownBlockReasonCreate(hwnd, reason.as_ptr()) != 0 {
-                SHUTDOWN_HEALTH.store(STATE_REPAIRED, Ordering::SeqCst);
-                notes.push("防关机已失效，已自动恢复");
-            } else {
-                SHUTDOWN_HEALTH.store(STATE_FAILED, Ordering::SeqCst);
-                notes.push("防关机检测/恢复失败");
-            }
-        }
-    } else {
-        SHUTDOWN_HEALTH.store(STATE_OFF, Ordering::SeqCst);
-    }
-
-    set_last_check(format!("{}（{}）", ts, source));
-    if !notes.is_empty() {
-        set_last_event(format!("{} {}", ts, notes.join("；")));
-    }
-
-    update_tray_tooltip(hwnd);
     refresh_status_label();
+    SetTimer(hwnd, TIMER_SCREEN_OFF, 1200, ptr::null());
 }
 
-unsafe fn trigger_screen_off(hwnd: HWND) {
-    let muted_now = mute_for_screen_off();
-    SCREEN_SAW_OFF.store(false, Ordering::SeqCst);
-    SCREEN_OFF_TRIGGER_TICK.store(GetTickCount64(), Ordering::SeqCst);
-    set_last_check(format!("{}（准备关屏）", now_hms()));
+unsafe fn on_screen_off_timer(hwnd: HWND) {
+    KillTimer(hwnd, TIMER_SCREEN_OFF);
+    if SCREEN_SAW_OFF.load(Ordering::SeqCst) {
+        return;
+    }
 
-    let lbl = STATUS_LABEL.load(Ordering::SeqCst) as HWND;
-    let msg = if muted_now {
-        "正在关闭屏幕…\r\n已自动静音，亮屏后将自动恢复声音。\r\n后台任务会继续保持运行。"
+    // 优先通过系统电源空闲息屏管线关闭显示器（最容易彻底熄灭背光 D3）
+    if set_temp_display_timeout_1s() {
+        SCREEN_OFF_VERIFY_STAGE.store(1, Ordering::SeqCst);
+        SetTimer(hwnd, TIMER_SCREEN_OFF_VERIFY, 4500, ptr::null());
     } else {
-        "正在关闭屏幕…\r\n移动鼠标或按任意键即可点亮屏幕。\r\n后台任务会继续保持运行。"
-    };
-    set_ctrl_text(lbl, msg);
-    SetTimer(hwnd, TIMER_SCREEN_OFF, 500, ptr::null());
+        // 若电源方案修改受限，直接调用窗口默认系统命令关闭显示器
+        SCREEN_OFF_VERIFY_STAGE.store(2, Ordering::SeqCst);
+        DefWindowProcW(hwnd, WM_SYSCOMMAND, SC_MONITORPOWER, 2);
+        SetTimer(hwnd, TIMER_SCREEN_OFF_VERIFY, 3500, ptr::null());
+    }
+}
+
+unsafe fn on_screen_off_verify_timer(hwnd: HWND) {
+    KillTimer(hwnd, TIMER_SCREEN_OFF_VERIFY);
+    if SCREEN_SAW_OFF.load(Ordering::SeqCst) {
+        SCREEN_OFF_VERIFY_STAGE.store(0, Ordering::SeqCst);
+        return;
+    }
+
+    let stage = SCREEN_OFF_VERIFY_STAGE.load(Ordering::SeqCst);
+    if stage == 1 {
+        // 4.5 秒后背光仍未熄灭，先还原原息屏时间并改用系统命令兜底
+        restore_display_timeout();
+        SCREEN_OFF_VERIFY_STAGE.store(2, Ordering::SeqCst);
+        DefWindowProcW(hwnd, WM_SYSCOMMAND, SC_MONITORPOWER, 2);
+        SetTimer(hwnd, TIMER_SCREEN_OFF_VERIFY, 3500, ptr::null());
+    } else if stage == 2 {
+        SCREEN_OFF_VERIFY_STAGE.store(0, Ordering::SeqCst);
+        set_last_event(format!(
+            "{} 屏幕未彻底熄灭（可能有视频/网页阻止息屏，或显示器不支持断背光）",
+            now_hms()
+        ));
+        refresh_status_label();
+    }
 }
 
 // 定时关机逻辑
@@ -1291,8 +1648,9 @@ unsafe fn execute_scheduled_shutdown(hwnd: HWND) {
     sync_sched_controls();
     update_sched_status_label();
 
-    // 关机前先恢复本软件触发的静音，避免下次开机仍静音
-    restore_mute_if_needed("定时关机前自动恢复声音");
+    // 关机前先还原显示器超时和本软件触发的静音
+    restore_display_timeout();
+    restore_mute_if_needed(hwnd, "定时关机前自动恢复声音", UnmuteMode::FinalBestEffort);
 
     // 临时解除自身的防关机拦截，避免拦住自己的定时关机
     let had_block = PREVENT_SHUTDOWN.load(Ordering::SeqCst);
@@ -1300,7 +1658,6 @@ unsafe fn execute_scheduled_shutdown(hwnd: HWND) {
     if had_block {
         ShutdownBlockReasonDestroy(hwnd);
         PREVENT_SHUTDOWN.store(false, Ordering::SeqCst);
-        SHUTDOWN_HEALTH.store(STATE_OFF, Ordering::SeqCst);
     }
 
     let priv_res = enable_shutdown_privilege();
@@ -1387,7 +1744,6 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     let s_shut = to_wide("禁止关机 / 重启");
     let s_mute = to_wide("关闭屏幕时自动静音");
     let s_off = to_wide("立即关闭屏幕");
-    let s_refresh = to_wide("刷新 / 检测状态");
     let s_exit = to_wide("退出并恢复默认睡眠");
 
     AppendMenuW(menu, MF_STRING, ID_MENU_SHOW, s_show.as_ptr());
@@ -1396,7 +1752,6 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     AppendMenuW(menu, shut_flags, ID_MENU_TOGGLE_SHUTDOWN, s_shut.as_ptr());
     AppendMenuW(menu, mute_flags, ID_MENU_TOGGLE_MUTE_OFF, s_mute.as_ptr());
     AppendMenuW(menu, MF_STRING, ID_MENU_SCREEN_OFF, s_off.as_ptr());
-    AppendMenuW(menu, MF_STRING, ID_MENU_REFRESH, s_refresh.as_ptr());
 
     if let Some(secs) = remaining_shutdown_secs() {
         let s_cancel = to_wide(&format!("取消定时关机（剩余 {}）", format_duration(secs)));
@@ -1437,12 +1792,15 @@ unsafe fn show_tray_menu(hwnd: HWND) {
             MUTE_ON_SCREEN_OFF.store(next, Ordering::SeqCst);
             set_checkbox_ui(CHK_MUTE_HWND.load(Ordering::SeqCst) as HWND, next);
             if !next {
-                restore_mute_if_needed("已关闭关屏静音，自动恢复声音");
+                restore_mute_if_needed(
+                    hwnd,
+                    "已关闭关屏静音，自动恢复声音",
+                    UnmuteMode::FinalBestEffort,
+                );
             }
             refresh_status_label();
         }
         ID_MENU_SCREEN_OFF => trigger_screen_off(hwnd),
-        ID_MENU_REFRESH => check_and_repair(hwnd, "托盘检测"),
         ID_MENU_CANCEL_SCHED => cancel_scheduled_shutdown(hwnd, "已从托盘取消定时关机"),
         ID_MENU_EXIT => {
             DestroyWindow(hwnd);
@@ -1453,13 +1811,17 @@ unsafe fn show_tray_menu(hwnd: HWND) {
 
 unsafe fn cleanup(hwnd: HWND) {
     KillTimer(hwnd, TIMER_SCREEN_OFF);
+    KillTimer(hwnd, TIMER_SCREEN_OFF_VERIFY);
     KillTimer(hwnd, TIMER_SHUTDOWN_TICK);
+    KillTimer(hwnd, TIMER_UNMUTE_RETRY);
     let pwr_h = POWER_NOTIFY_HANDLE.swap(0, Ordering::SeqCst) as HANDLE;
     if !pwr_h.is_null() {
         UnregisterPowerSettingNotification(pwr_h);
     }
-    restore_mute_if_needed("退出时自动恢复声音");
+    restore_display_timeout();
+    restore_mute_if_needed(hwnd, "退出时自动恢复声音", UnmuteMode::FinalBestEffort);
     remove_tray_icon(hwnd);
+    set_system_power_request(false);
     if PREVENT_SLEEP.swap(false, Ordering::SeqCst) {
         SetThreadExecutionState(ES_CONTINUOUS);
     }
@@ -1556,28 +1918,12 @@ unsafe extern "system" fn wnd_proc(
                 btn_cls.as_ptr(),
                 btn_off_txt.as_ptr(),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                scale(22),
+                scale(20),
                 scale(112),
-                scale(220),
+                scale(380),
                 scale(38),
                 hwnd,
                 ID_BTN_SCREEN_OFF as HMENU,
-                ptr::null_mut(),
-                ptr::null_mut(),
-            );
-
-            let btn_refresh_txt = to_wide("刷新 / 检测状态");
-            let btn_refresh = CreateWindowExW(
-                0,
-                btn_cls.as_ptr(),
-                btn_refresh_txt.as_ptr(),
-                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
-                scale(254),
-                scale(112),
-                scale(144),
-                scale(38),
-                hwnd,
-                ID_BTN_REFRESH as HMENU,
                 ptr::null_mut(),
                 ptr::null_mut(),
             );
@@ -1833,7 +2179,7 @@ unsafe extern "system" fn wnd_proc(
                 scale(22),
                 scale(328),
                 scale(376),
-                scale(124),
+                scale(116),
                 hwnd,
                 ID_LBL_STATUS as HMENU,
                 ptr::null_mut(),
@@ -1847,7 +2193,6 @@ unsafe extern "system" fn wnd_proc(
                     chk_shut,
                     chk_mute,
                     btn_off,
-                    btn_refresh,
                     grp,
                     r_cd,
                     r_at,
@@ -1868,7 +2213,7 @@ unsafe extern "system" fn wnd_proc(
                 }
             }
 
-            // 监听显示器开关状态以实现亮屏自动恢复声音
+            // 监听显示器开关状态以校验背光熄灭并自动恢复声音
             let pwr_h = RegisterPowerSettingNotification(
                 hwnd,
                 &GUID_CONSOLE_DISPLAY_STATE,
@@ -1880,7 +2225,6 @@ unsafe extern "system" fn wnd_proc(
             add_tray_icon(hwnd);
             set_checkbox_ui(chk_mute, true);
             sync_sched_controls();
-            set_last_check(format!("{}（启动初始化）", now_hms()));
             apply_sleep_state(hwnd, true);
             apply_shutdown_state(hwnd, true);
             0
@@ -1932,12 +2276,15 @@ unsafe extern "system" fn wnd_proc(
                     let checked = SendMessageW(chk_hwnd, BM_GETCHECK, 0, 0) as WPARAM == BST_CHECKED;
                     MUTE_ON_SCREEN_OFF.store(checked, Ordering::SeqCst);
                     if !checked {
-                        restore_mute_if_needed("已关闭关屏静音，自动恢复声音");
+                        restore_mute_if_needed(
+                            hwnd,
+                            "已关闭关屏静音，自动恢复声音",
+                            UnmuteMode::FinalBestEffort,
+                        );
                     }
                     refresh_status_label();
                 }
                 ID_BTN_SCREEN_OFF => trigger_screen_off(hwnd),
-                ID_BTN_REFRESH => check_and_repair(hwnd, "手动检测"),
                 ID_RADIO_COUNTDOWN => {
                     SCHED_MODE.store(0, Ordering::SeqCst);
                     sync_sched_controls();
@@ -1965,11 +2312,14 @@ unsafe extern "system" fn wnd_proc(
 
         WM_TIMER => {
             if w_param == TIMER_SCREEN_OFF {
-                KillTimer(hwnd, TIMER_SCREEN_OFF);
-                PostMessageW(hwnd, WM_SYSCOMMAND, SC_MONITORPOWER, 2);
-                refresh_status_label();
+                on_screen_off_timer(hwnd);
+            } else if w_param == TIMER_SCREEN_OFF_VERIFY {
+                on_screen_off_verify_timer(hwnd);
             } else if w_param == TIMER_SHUTDOWN_TICK {
                 on_shutdown_timer_tick(hwnd);
+            } else if w_param == TIMER_UNMUTE_RETRY {
+                let reason = get_pending_unmute_reason();
+                restore_mute_if_needed(hwnd, &reason, UnmuteMode::AutoRetry);
             }
             0
         }
@@ -1989,19 +2339,43 @@ unsafe extern "system" fn wnd_proc(
                     };
 
                     if state == 0 {
-                        if MUTED_BY_APP.load(Ordering::SeqCst) {
-                            SCREEN_SAW_OFF.store(true, Ordering::SeqCst);
+                        // 系统确认显示器已断电（背光已熄灭）
+                        KillTimer(hwnd, TIMER_SCREEN_OFF_VERIFY);
+                        SCREEN_SAW_OFF.store(true, Ordering::SeqCst);
+                        if SCREEN_OFF_VERIFY_STAGE.swap(0, Ordering::SeqCst) != 0 {
+                            set_last_event(format!("{} 屏幕已彻底关闭（背光已熄灭）", now_hms()));
+                            refresh_status_label();
                         }
-                    } else if state == 1 && MUTED_BY_APP.load(Ordering::SeqCst) {
-                        let elapsed =
-                            GetTickCount64().saturating_sub(SCREEN_OFF_TRIGGER_TICK.load(Ordering::SeqCst));
-                        if SCREEN_SAW_OFF.load(Ordering::SeqCst) || elapsed >= 1500 {
-                            restore_mute_if_needed("屏幕已点亮，自动恢复声音");
+                    } else if state == 1 {
+                        KillTimer(hwnd, TIMER_SCREEN_OFF_VERIFY);
+                        SCREEN_OFF_VERIFY_STAGE.store(0, Ordering::SeqCst);
+                        restore_display_timeout();
+
+                        if MUTED_BY_APP.load(Ordering::SeqCst) {
+                            let elapsed = GetTickCount64()
+                                .saturating_sub(SCREEN_OFF_TRIGGER_TICK.load(Ordering::SeqCst));
+                            if SCREEN_SAW_OFF.swap(false, Ordering::SeqCst) || elapsed >= 2000 {
+                                UNMUTE_RETRY_COUNT.store(0, Ordering::SeqCst);
+                                restore_mute_if_needed(
+                                    hwnd,
+                                    "屏幕已点亮，自动恢复声音",
+                                    UnmuteMode::AutoRetry,
+                                );
+                            }
+                        } else {
+                            SCREEN_SAW_OFF.store(false, Ordering::SeqCst);
                         }
                     }
                 }
             } else if w_param == PBT_APMRESUMEAUTOMATIC || w_param == PBT_APMRESUMESUSPEND {
-                check_and_repair(hwnd, "唤醒自动检测");
+                if PREVENT_SLEEP.load(Ordering::SeqCst) {
+                    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+                    set_system_power_request(true);
+                }
+                if UNMUTE_PENDING.load(Ordering::SeqCst) {
+                    UNMUTE_RETRY_COUNT.store(0, Ordering::SeqCst);
+                    restore_mute_if_needed(hwnd, "唤醒后自动恢复声音", UnmuteMode::AutoRetry);
+                }
             }
             1
         }
@@ -2153,7 +2527,7 @@ fn main() {
                 left: 0,
                 top: 0,
                 right: scale(420),
-                bottom: scale(466),
+                bottom: scale(458),
             };
             AdjustWindowRectEx(&mut rc, style, 0, 0);
             let win_w = rc.right - rc.left;
