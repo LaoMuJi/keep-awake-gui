@@ -1,5 +1,4 @@
 use std::env;
-use std::f32::consts::PI;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -16,7 +15,8 @@ fn main() {
     let rc_path = out_dir.join("app.rc");
     let res_path = out_dir.join("app.res");
 
-    let sizes = [16u32, 24, 32, 48, 256];
+    // 轻量多尺寸图标（适配托盘 16/24/32 与窗口/任务栏 32/48）
+    let sizes = [16u32, 24, 32, 48];
     let ico_bytes = build_ico(&sizes);
     fs::write(&ico_path, ico_bytes).expect("failed to write app.ico");
     fs::write(&rc_path, "1 ICON \"app.ico\"\r\n").expect("failed to write app.rc");
@@ -205,29 +205,9 @@ fn blend_over(dst: [f32; 4], src: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-fn sd_round_box_4(
-    px: f32,
-    py: f32,
-    cx: f32,
-    cy: f32,
-    hx: f32,
-    hy: f32,
-    r_tr: f32,
-    r_br: f32,
-    r_tl: f32,
-    r_bl: f32,
-) -> f32 {
-    let rx = px - cx;
-    let ry = py - cy;
-    let r = if rx > 0.0 {
-        if ry < 0.0 { r_tr } else { r_br }
-    } else if ry < 0.0 {
-        r_tl
-    } else {
-        r_bl
-    };
-    let qx = rx.abs() - hx + r;
-    let qy = ry.abs() - hy + r;
+fn sd_round_box(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) -> f32 {
+    let qx = (px - cx).abs() - hx + r;
+    let qy = (py - cy).abs() - hy + r;
     (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r
 }
 
@@ -247,98 +227,69 @@ fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     (dx * dx + dy * dy).sqrt()
 }
 
+fn sd_power_arc(px: f32, py: f32, cx: f32, cy: f32, radius: f32, gap_half_rad: f32) -> f32 {
+    let dx = (px - cx).abs();
+    let dy = py - cy;
+    let ang_from_top = dx.atan2(-dy);
+    if ang_from_top >= gap_half_rad {
+        ((dx * dx + dy * dy).sqrt() - radius).abs()
+    } else {
+        let ex = radius * gap_half_rad.sin();
+        let ey = -radius * gap_half_rad.cos();
+        let ddx = dx - ex;
+        let ddy = dy - ey;
+        (ddx * ddx + ddy * ddy).sqrt()
+    }
+}
+
 fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
 fn sample_icon(px: f32, py: f32, aa: f32) -> [f32; 4] {
-    // 1. 深石板蓝圆角背景徽章
-    let d_badge = sd_round_box_4(px, py, 0.50, 0.50, 0.44, 0.44, 0.21, 0.21, 0.21, 0.21);
+    // 1. 深石板蓝圆角徽章底板（浅色/深色任务栏均高对比度）
+    let d_badge = sd_round_box(px, py, 0.50, 0.50, 0.45, 0.45, 0.22);
     let badge_a = cov(d_badge, aa);
     if badge_a <= 0.0 {
         return [0.0; 4];
     }
-    let bg_t = ((py - 0.06) / 0.88).clamp(0.0, 1.0);
+
+    let bg_t = ((py - 0.05) / 0.90).clamp(0.0, 1.0);
     let mut col = [
+        mix(0.11, 0.06, bg_t),
         mix(0.16, 0.09, bg_t),
-        mix(0.19, 0.11, bg_t),
-        mix(0.25, 0.15, bg_t),
+        mix(0.24, 0.15, bg_t),
         badge_a,
     ];
 
-    // 柔和内描边，深色任务栏上也能看清边界
-    let rim_d = (d_badge + 0.012).abs() - 0.008;
-    col = blend_over(col, [1.0, 1.0, 1.0, cov(rim_d, aa) * 0.14]);
+    // 清晰内描边，保证深色托盘中轮廓分明
+    let rim_d = (d_badge + 0.016).abs() - 0.010;
+    col = blend_over(col, [0.58, 0.88, 0.96, cov(rim_d, aa) * 0.24]);
 
-    // 2. 杯把（先画，左端自然藏在杯身后）
-    let d_handle_box =
-        sd_round_box_4(px, py, 0.645, 0.565, 0.110, 0.075, 0.068, 0.068, 0.068, 0.068);
-    let d_handle = d_handle_box.abs() - 0.030;
-    let handle_a = cov(d_handle, aa);
-    if handle_a > 0.0 {
-        col = blend_over(col, [0.90, 0.86, 0.80, handle_a]);
+    // 2. 经典高辨识度电源符号（⏻）：小尺寸托盘下依然锐利清晰
+    let stroke_half = 0.056;
+    let d_arc = sd_power_arc(px, py, 0.50, 0.54, 0.255, 0.80) - stroke_half;
+    let d_stem = sd_segment(px, py, 0.50, 0.21, 0.50, 0.48) - stroke_half;
+    let d_sym = d_arc.min(d_stem);
+
+    // 柔和青绿微光
+    if d_sym < 0.09 {
+        let glow = (1.0 - (d_sym.max(0.0) / 0.09)).powi(2) * 0.22;
+        col = blend_over(col, [0.22, 0.90, 0.78, glow]);
     }
 
-    // 3. 暖白咖啡杯主体
-    let d_cup = sd_round_box_4(px, py, 0.43, 0.58, 0.22, 0.155, 0.025, 0.125, 0.025, 0.125);
-    let cup_a = cov(d_cup, aa);
-    if cup_a > 0.0 {
-        let tx = ((px - 0.21) / 0.44).clamp(0.0, 1.0);
-        let ty = ((py - 0.425) / 0.31).clamp(0.0, 1.0);
-        let shade = 0.04 * ty;
+    let sym_a = cov(d_sym, aa);
+    if sym_a > 0.0 {
+        let gt = ((py - 0.16) / 0.68).clamp(0.0, 1.0);
         col = blend_over(
             col,
             [
-                mix(0.99, 0.88, tx) - shade,
-                mix(0.97, 0.83, tx) - shade,
-                mix(0.94, 0.77, tx) - shade,
-                cup_a,
+                mix(0.32, 0.16, gt),
+                mix(0.96, 0.76, gt),
+                mix(0.78, 0.90, gt),
+                sym_a,
             ],
         );
-    }
-
-    // 4. 杯碟
-    let d_saucer = sd_segment(px, py, 0.21, 0.815, 0.65, 0.815) - 0.028;
-    let saucer_a = cov(d_saucer, aa);
-    if saucer_a > 0.0 {
-        col = blend_over(col, [0.89, 0.85, 0.79, saucer_a]);
-    }
-
-    // 5. 三道琥珀金热气（居中加高）
-    if py < 0.42 && px > 0.18 && px < 0.68 {
-        let plumes = [
-            (0.295f32, 0.215f32, 0.355f32),
-            (0.430f32, 0.175f32, 0.355f32),
-            (0.565f32, 0.215f32, 0.355f32),
-        ];
-        let mut d_steam = 1.0f32;
-        let steps = 10usize;
-        for (x0, y_top, y_bot) in plumes {
-            let mut prev_x = x0;
-            let mut prev_y = y_bot;
-            for i in 1..=steps {
-                let t = i as f32 / steps as f32;
-                let nx = x0 + 0.022 * (t * 2.0 * PI).sin();
-                let ny = y_bot - t * (y_bot - y_top);
-                d_steam = d_steam.min(sd_segment(px, py, prev_x, prev_y, nx, ny));
-                prev_x = nx;
-                prev_y = ny;
-            }
-        }
-        d_steam -= 0.026;
-        let steam_a = cov(d_steam, aa);
-        if steam_a > 0.0 {
-            let st = ((py - 0.15) / 0.23).clamp(0.0, 1.0);
-            col = blend_over(
-                col,
-                [
-                    mix(1.00, 1.00, st),
-                    mix(0.82, 0.55, st),
-                    mix(0.40, 0.22, st),
-                    steam_a,
-                ],
-            );
-        }
     }
 
     col[3] = badge_a;
