@@ -14,10 +14,11 @@ use std::sync::atomic::Ordering;
 
 use audio::{mute_status_text, restore_mute_if_needed, UnmuteMode};
 use power::{
-    apply_idle_shutdown_timer, apply_shutdown_state, apply_sleep_state, load_idle_shutdown_mins,
-    on_idle_check_timer, on_screen_off_timer, on_screen_off_verify_timer,
-    refresh_cached_power_timeouts, restore_display_timeout, set_system_power_request,
-    trigger_screen_off,
+    apply_idle_shutdown_timer, apply_shutdown_state, apply_sleep_state, arm_screen_guard,
+    disarm_screen_guard, guard_status_text, load_idle_shutdown_mins, on_guard_cycle_off_timer,
+    on_idle_check_timer, on_screen_guard_timer, on_screen_off_timer, on_screen_off_verify_timer,
+    recover_stuck_display_timeout, refresh_cached_power_timeouts, restore_display_timeout,
+    set_system_power_request, trigger_screen_off, user_has_new_input,
 };
 use power_dlg::{open_power_settings_window, power_wnd_proc, update_power_dlg_notice};
 use schedule::{
@@ -104,10 +105,11 @@ pub fn refresh_status_label() {
     };
 
     let text = format!(
-        "• 禁止休眠 / 睡眠：{}\r\n• 禁止关机 / 重启：{}\r\n• 关屏自动静音：{}\r\n• {}\r\n• 空闲自动关机：{}\r\n• 定时关机：{}\r\n最近记录：{}",
+        "• 禁止休眠 / 睡眠：{}\r\n• 禁止关机 / 重启：{}\r\n• 关屏自动静音：{}\r\n• 防发黑光补关：{}\r\n• {}\r\n• 空闲自动关机：{}\r\n• 定时关机：{}\r\n最近记录：{}",
         sleep_txt,
         shut_txt,
         mute_status_text(),
+        guard_status_text(),
         power_line,
         idle_line,
         sched_line,
@@ -126,6 +128,7 @@ unsafe fn cleanup(hwnd: HWND) {
     KillTimer(hwnd, TIMER_SHUTDOWN_TICK);
     KillTimer(hwnd, TIMER_UNMUTE_RETRY);
     KillTimer(hwnd, TIMER_IDLE_CHECK);
+    disarm_screen_guard(hwnd);
 
     let p_dlg = POWER_DLG_HWND.load(Ordering::SeqCst) as HWND;
     if !p_dlg.is_null() && IsWindow(p_dlg) != 0 {
@@ -235,6 +238,23 @@ unsafe extern "system" fn wnd_proc(
             );
             CHK_MUTE_HWND.store(chk_mute as isize, Ordering::SeqCst);
 
+            let chk_guard_txt = to_wide("防发黑光 / 误亮自动补关（无操作时自动重关）");
+            let chk_guard = CreateWindowExW(
+                0,
+                btn_cls.as_ptr(),
+                chk_guard_txt.as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                scale(22),
+                scale(104),
+                scale(376),
+                scale(26),
+                hwnd,
+                ID_CHK_GUARD_BLACK as HMENU,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            CHK_GUARD_HWND.store(chk_guard as isize, Ordering::SeqCst);
+
             let btn_off_txt = to_wide("立即关闭屏幕");
             let btn_off = CreateWindowExW(
                 0,
@@ -242,7 +262,7 @@ unsafe extern "system" fn wnd_proc(
                 btn_off_txt.as_ptr(),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 scale(20),
-                scale(110),
+                scale(140),
                 scale(380),
                 scale(36),
                 hwnd,
@@ -258,7 +278,7 @@ unsafe extern "system" fn wnd_proc(
                 btn_power_txt.as_ptr(),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 scale(20),
-                scale(156),
+                scale(186),
                 scale(184),
                 scale(34),
                 hwnd,
@@ -274,7 +294,7 @@ unsafe extern "system" fn wnd_proc(
                 btn_sched_txt.as_ptr(),
                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
                 scale(216),
-                scale(156),
+                scale(186),
                 scale(184),
                 scale(34),
                 hwnd,
@@ -290,9 +310,9 @@ unsafe extern "system" fn wnd_proc(
                 empty.as_ptr(),
                 WS_CHILD | WS_VISIBLE | SS_LEFT,
                 scale(22),
-                scale(202),
+                scale(232),
                 scale(376),
-                scale(178),
+                scale(194),
                 hwnd,
                 ID_LBL_STATUS as HMENU,
                 ptr::null_mut(),
@@ -305,6 +325,7 @@ unsafe extern "system" fn wnd_proc(
                     chk_sleep,
                     chk_shut,
                     chk_mute,
+                    chk_guard,
                     btn_off,
                     btn_power,
                     btn_sched,
@@ -321,7 +342,8 @@ unsafe extern "system" fn wnd_proc(
             );
             POWER_NOTIFY_HANDLE.store(pwr_h as isize, Ordering::SeqCst);
 
-            // 读取当前系统电源超时与已保存的空闲关机设置
+            // 启动时修复上次异常残留的 1 秒息屏超时，再读取系统电源配置
+            recover_stuck_display_timeout();
             refresh_cached_power_timeouts();
             let saved_idle_mins = load_idle_shutdown_mins();
             apply_idle_shutdown_timer(hwnd, saved_idle_mins);
@@ -329,6 +351,7 @@ unsafe extern "system" fn wnd_proc(
             // 启动默认全勾选守护并立即生效（启动时不弹冲突框，状态栏会直接提示）
             add_tray_icon(hwnd);
             set_checkbox_ui(chk_mute, true);
+            set_checkbox_ui(chk_guard, true);
             apply_sleep_state(hwnd, true, false);
             apply_shutdown_state(hwnd, true, false);
             0
@@ -391,6 +414,16 @@ unsafe extern "system" fn wnd_proc(
                     }
                     refresh_status_label();
                 }
+                ID_CHK_GUARD_BLACK => {
+                    let chk_hwnd = l_param as HWND;
+                    let checked =
+                        SendMessageW(chk_hwnd, BM_GETCHECK, 0, 0) as WPARAM == BST_CHECKED;
+                    GUARD_BLACK_GLOW.store(checked, Ordering::SeqCst);
+                    if !checked {
+                        disarm_screen_guard(hwnd);
+                    }
+                    refresh_status_label();
+                }
                 ID_BTN_SCREEN_OFF => trigger_screen_off(hwnd),
                 ID_BTN_OPEN_POWER => open_power_settings_window(hwnd),
                 ID_BTN_OPEN_SCHED => open_sched_settings_window(hwnd),
@@ -443,6 +476,10 @@ unsafe extern "system" fn wnd_proc(
                 restore_mute_if_needed(hwnd, &reason, UnmuteMode::AutoRetry);
             } else if w_param == TIMER_IDLE_CHECK {
                 on_idle_check_timer(hwnd);
+            } else if w_param == TIMER_SCREEN_GUARD {
+                on_screen_guard_timer(hwnd);
+            } else if w_param == TIMER_GUARD_CYCLE_OFF {
+                on_guard_cycle_off_timer(hwnd);
             }
             0
         }
@@ -466,11 +503,26 @@ unsafe extern "system" fn wnd_proc(
                         SCREEN_SAW_OFF.store(true, Ordering::SeqCst);
                         if SCREEN_OFF_VERIFY_STAGE.swap(0, Ordering::SeqCst) != 0 {
                             set_last_event(format!("{} 屏幕已彻底关闭（背光已熄灭）", now_hms()));
+                        }
+                        if SCREEN_OFF_PENDING_GUARD.load(Ordering::SeqCst)
+                            && !SCREEN_GUARD_ACTIVE.load(Ordering::SeqCst)
+                        {
+                            arm_screen_guard(hwnd);
+                        } else {
                             refresh_status_label();
                         }
                     } else if state == 1 {
+                        if GetTickCount64() < INTERNAL_WAKE_UNTIL_TICK.load(Ordering::SeqCst) {
+                            return 1;
+                        }
+                        if SCREEN_GUARD_ACTIVE.load(Ordering::SeqCst) && !user_has_new_input() {
+                            // 无键鼠操作的误亮：保持守卫与静音，触发尽快重新检测并补关
+                            GUARD_LAST_CHECK_TICK.store(0, Ordering::SeqCst);
+                            return 1;
+                        }
                         KillTimer(hwnd, TIMER_SCREEN_OFF_VERIFY);
                         SCREEN_OFF_VERIFY_STAGE.store(0, Ordering::SeqCst);
+                        disarm_screen_guard(hwnd);
                         restore_display_timeout();
 
                         if MUTED_BY_APP.load(Ordering::SeqCst) {
@@ -487,6 +539,7 @@ unsafe extern "system" fn wnd_proc(
                         } else {
                             SCREEN_SAW_OFF.store(false, Ordering::SeqCst);
                         }
+                        refresh_status_label();
                     }
                 }
             } else if w_param == PBT_APMRESUMEAUTOMATIC || w_param == PBT_APMRESUMESUSPEND {
@@ -697,7 +750,7 @@ fn main() {
                 left: 0,
                 top: 0,
                 right: scale(420),
-                bottom: scale(392),
+                bottom: scale(436),
             };
             AdjustWindowRectEx(&mut rc, style, has_menu, 0);
             let win_w = rc.right - rc.left;

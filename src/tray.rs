@@ -3,7 +3,9 @@ use std::ptr;
 use std::sync::atomic::Ordering;
 
 use crate::audio::{restore_mute_if_needed, UnmuteMode};
-use crate::power::{apply_shutdown_state, apply_sleep_state, trigger_screen_off};
+use crate::power::{
+    apply_shutdown_state, apply_sleep_state, disarm_screen_guard, trigger_screen_off,
+};
 use crate::power_dlg::open_power_settings_window;
 use crate::refresh_status_label;
 use crate::schedule::{
@@ -147,11 +149,18 @@ pub unsafe fn show_tray_menu(hwnd: HWND) {
         } else {
             0
         };
+    let guard_flags = MF_STRING
+        | if GUARD_BLACK_GLOW.load(Ordering::SeqCst) {
+            MF_CHECKED
+        } else {
+            0
+        };
 
     let s_show = to_wide("显示主窗口");
     let s_sleep = to_wide("禁止休眠 / 睡眠");
     let s_shut = to_wide("禁止关机 / 重启");
     let s_mute = to_wide("关闭屏幕时自动静音");
+    let s_guard = to_wide("防发黑光 / 误亮自动补关");
     let s_off = to_wide("立即关闭屏幕");
     let s_power = to_wide("电源与休眠时间设置...");
     let s_sched = to_wide("定时关机设置...");
@@ -162,6 +171,7 @@ pub unsafe fn show_tray_menu(hwnd: HWND) {
     AppendMenuW(menu, sleep_flags, ID_MENU_TOGGLE_SLEEP, s_sleep.as_ptr());
     AppendMenuW(menu, shut_flags, ID_MENU_TOGGLE_SHUTDOWN, s_shut.as_ptr());
     AppendMenuW(menu, mute_flags, ID_MENU_TOGGLE_MUTE_OFF, s_mute.as_ptr());
+    AppendMenuW(menu, guard_flags, ID_MENU_TOGGLE_GUARD, s_guard.as_ptr());
     AppendMenuW(menu, MF_STRING, ID_MENU_SCREEN_OFF, s_off.as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
     AppendMenuW(menu, MF_STRING, ID_MENU_OPEN_POWER, s_power.as_ptr());
@@ -210,6 +220,15 @@ pub unsafe fn show_tray_menu(hwnd: HWND) {
                     "已关闭关屏静音，自动恢复声音",
                     UnmuteMode::FinalBestEffort,
                 );
+            }
+            refresh_status_label();
+        }
+        ID_MENU_TOGGLE_GUARD => {
+            let next = !GUARD_BLACK_GLOW.load(Ordering::SeqCst);
+            GUARD_BLACK_GLOW.store(next, Ordering::SeqCst);
+            set_checkbox_ui(CHK_GUARD_HWND.load(Ordering::SeqCst) as HWND, next);
+            if !next {
+                disarm_screen_guard(hwnd);
             }
             refresh_status_label();
         }

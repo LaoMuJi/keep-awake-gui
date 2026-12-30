@@ -32,6 +32,9 @@ pub const SINGLE_INSTANCE_MUTEX: &str = "Local\\PowerGuard_SingleInstance_Mutex_
 pub const SHOW_EXISTING_MSG_NAME: &str = "PowerGuard_ShowExistingWindow";
 pub const REG_SUBKEY: &str = "Software\\PowerGuard";
 pub const REG_VAL_IDLE_SHUTDOWN_MINS: &str = "IdleShutdownMinutes";
+pub const REG_VAL_BACKUP_AC_SECS: &str = "BackupVideoIdleAC";
+pub const REG_VAL_BACKUP_DC_SECS: &str = "BackupVideoIdleDC";
+pub const REG_VAL_BACKUP_SCHEME: &str = "BackupVideoIdleScheme";
 pub const SHUTDOWN_REASON: &str = "后台任务正在运行，已启用禁止关机保护";
 pub const POWER_REQUEST_REASON: &str = "电源管家正在保护后台任务运行";
 
@@ -44,6 +47,7 @@ pub const ID_BTN_SCREEN_OFF: isize = 1004;
 pub const ID_BTN_OPEN_POWER: isize = 1005;
 pub const ID_BTN_OPEN_SCHED: isize = 1006;
 pub const ID_LBL_STATUS: isize = 1007;
+pub const ID_CHK_GUARD_BLACK: isize = 1008;
 
 // 主窗口顶部菜单栏 ID
 pub const ID_BAR_OPEN_POWER: usize = 1501;
@@ -63,6 +67,7 @@ pub const ID_MENU_OPEN_POWER: usize = 2006;
 pub const ID_MENU_OPEN_SCHED: usize = 2007;
 pub const ID_MENU_CANCEL_SCHED: usize = 2008;
 pub const ID_MENU_EXIT: usize = 2009;
+pub const ID_MENU_TOGGLE_GUARD: usize = 2010;
 
 // 二级窗口 1：电源与休眠时间设置控件 ID
 pub const ID_EDIT_AC_DISP: isize = 3001;
@@ -96,6 +101,8 @@ pub const TIMER_SHUTDOWN_TICK: usize = 2;
 pub const TIMER_UNMUTE_RETRY: usize = 3;
 pub const TIMER_SCREEN_OFF_VERIFY: usize = 4;
 pub const TIMER_IDLE_CHECK: usize = 5;
+pub const TIMER_SCREEN_GUARD: usize = 6;
+pub const TIMER_GUARD_CYCLE_OFF: usize = 7;
 
 // 全局运行状态
 pub static PREVENT_SLEEP: AtomicBool = AtomicBool::new(false);
@@ -108,6 +115,19 @@ pub static UNMUTE_RETRY_COUNT: AtomicU32 = AtomicU32::new(0);
 pub static SCREEN_SAW_OFF: AtomicBool = AtomicBool::new(false);
 pub static SCREEN_OFF_VERIFY_STAGE: AtomicU8 = AtomicU8::new(0); // 0=无, 1=等原生息屏, 2=等兜底关屏
 pub static SCREEN_OFF_TRIGGER_TICK: AtomicU64 = AtomicU64::new(0);
+
+// 防发黑光/误亮自动补关守卫状态
+pub static GUARD_BLACK_GLOW: AtomicBool = AtomicBool::new(true);
+pub static SCREEN_OFF_PENDING_GUARD: AtomicBool = AtomicBool::new(false);
+pub static SCREEN_GUARD_ACTIVE: AtomicBool = AtomicBool::new(false);
+pub static SCREEN_OFF_INPUT_TIME: AtomicU32 = AtomicU32::new(0);
+pub static SCREEN_OFF_ACTIVE_TICK: AtomicU64 = AtomicU64::new(0);
+pub static GUARD_LAST_CHECK_TICK: AtomicU64 = AtomicU64::new(0);
+pub static GUARD_LAST_REOFF_TICK: AtomicU64 = AtomicU64::new(0);
+pub static GUARD_REOFF_COUNT: AtomicU32 = AtomicU32::new(0);
+pub static GUARD_ESC_STAGE: AtomicU8 = AtomicU8::new(0); // 0=SC_MONITORPOWER(2), 1=-1->2重置信号脉冲
+pub static GUARD_AUDIO_SAW_OFF: AtomicBool = AtomicBool::new(false);
+pub static INTERNAL_WAKE_UNTIL_TICK: AtomicU64 = AtomicU64::new(0);
 
 pub static IDLE_SHUTDOWN_MINS: AtomicU32 = AtomicU32::new(0);
 pub static IDLE_SHUTDOWN_BASELINE_TICK: AtomicU64 = AtomicU64::new(0);
@@ -129,6 +149,7 @@ pub static SCHED_DLG_HWND: AtomicIsize = AtomicIsize::new(0);
 pub static CHK_SLEEP_HWND: AtomicIsize = AtomicIsize::new(0);
 pub static CHK_SHUTDOWN_HWND: AtomicIsize = AtomicIsize::new(0);
 pub static CHK_MUTE_HWND: AtomicIsize = AtomicIsize::new(0);
+pub static CHK_GUARD_HWND: AtomicIsize = AtomicIsize::new(0);
 pub static STATUS_LABEL: AtomicIsize = AtomicIsize::new(0);
 
 pub static EDIT_AC_DISP_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -162,6 +183,7 @@ pub static DPI_VALUE: AtomicI32 = AtomicI32::new(96);
 pub static LAST_EVENT: Mutex<String> = Mutex::new(String::new());
 pub static SCHED_TARGET_TEXT: Mutex<String> = Mutex::new(String::new());
 pub static MUTED_DEVICE_ID: Mutex<Option<String>> = Mutex::new(None);
+pub static GUARD_AUDIO_DEVICE_ID: Mutex<Option<String>> = Mutex::new(None);
 pub static PENDING_UNMUTE_REASON: Mutex<String> = Mutex::new(String::new());
 pub static DISPLAY_TIMEOUT_BACKUP: Mutex<Option<DisplayTimeoutBackup>> = Mutex::new(None);
 pub static CACHED_POWER_TIMEOUTS: Mutex<SystemPowerTimeouts> = Mutex::new(SystemPowerTimeouts {
@@ -211,6 +233,20 @@ pub fn set_muted_device_id(id: Option<String>) {
 
 pub fn get_muted_device_id() -> Option<String> {
     let guard = MUTED_DEVICE_ID.lock().unwrap_or_else(|e| e.into_inner());
+    guard.clone()
+}
+
+pub fn set_guard_audio_device_id(id: Option<String>) {
+    let mut guard = GUARD_AUDIO_DEVICE_ID
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    *guard = id;
+}
+
+pub fn get_guard_audio_device_id() -> Option<String> {
+    let guard = GUARD_AUDIO_DEVICE_ID
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     guard.clone()
 }
 

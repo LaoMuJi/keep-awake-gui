@@ -15,6 +15,7 @@ pub type HMENU = *mut c_void;
 pub type HFONT = *mut c_void;
 pub type HDC = *mut c_void;
 pub type HKEY = *mut c_void;
+pub type HMONITOR = *mut c_void;
 pub type WPARAM = usize;
 pub type LPARAM = isize;
 pub type LRESULT = isize;
@@ -137,6 +138,12 @@ pub struct LASTINPUTINFO {
 }
 
 #[repr(C)]
+pub struct PHYSICAL_MONITOR {
+    pub h_physical_monitor: HANDLE,
+    pub sz_physical_monitor_description: [u16; 128],
+}
+
+#[repr(C)]
 #[allow(dead_code)]
 pub struct SYSTEM_POWER_STATUS {
     pub ac_line_status: u8,
@@ -214,7 +221,12 @@ pub const HKEY_CURRENT_USER: HKEY = 0x8000_0001usize as HKEY;
 pub const KEY_READ: u32 = 0x0002_0019;
 pub const KEY_WRITE: u32 = 0x0002_0006;
 pub const REG_OPTION_NON_VOLATILE: u32 = 0x0000_0000;
+pub const REG_SZ: u32 = 1;
 pub const REG_DWORD: u32 = 4;
+
+// DDC/CI VCP 电源控制常量（MCCS 标准）
+pub const VCP_POWER_MODE: u8 = 0xD6;
+pub const VCP_POWER_ON: u32 = 0x01;
 
 // COM 与音频常量
 pub const COINIT_APARTMENTTHREADED: u32 = 0x2;
@@ -533,6 +545,36 @@ extern "system" {
     ) -> HANDLE;
     pub fn UnregisterPowerSettingNotification(handle: HANDLE) -> i32;
     pub fn ExitWindowsEx(u_flags: u32, dw_reason: u32) -> i32;
+    pub fn EnumDisplayMonitors(
+        hdc: HDC,
+        lprc_clip: *const RECT,
+        lpfn_enum: Option<unsafe extern "system" fn(HMONITOR, HDC, *mut RECT, LPARAM) -> i32>,
+        dw_data: LPARAM,
+    ) -> i32;
+}
+
+#[link(name = "dxva2")]
+extern "system" {
+    pub fn GetNumberOfPhysicalMonitorsFromHMONITOR(
+        h_monitor: HMONITOR,
+        pdw_number_of_physical_monitors: *mut u32,
+    ) -> i32;
+    pub fn GetPhysicalMonitorsFromHMONITOR(
+        h_monitor: HMONITOR,
+        dw_physical_monitor_array_size: u32,
+        p_physical_monitor_array: *mut PHYSICAL_MONITOR,
+    ) -> i32;
+    pub fn DestroyPhysicalMonitors(
+        dw_physical_monitor_array_size: u32,
+        p_physical_monitor_array: *const PHYSICAL_MONITOR,
+    ) -> i32;
+    pub fn GetVCPFeatureAndVCPFeatureReply(
+        h_monitor: HANDLE,
+        b_vcp_code: u8,
+        pvct: *mut u32,
+        pdw_current_value: *mut u32,
+        pdw_maximum_value: *mut u32,
+    ) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -632,6 +674,7 @@ extern "system" {
         lp_data: *const u8,
         cb_data: u32,
     ) -> i32;
+    pub fn RegDeleteValueW(h_key: HKEY, lp_value_name: *const u16) -> i32;
     pub fn RegCloseKey(h_key: HKEY) -> i32;
 }
 

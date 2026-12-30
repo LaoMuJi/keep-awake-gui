@@ -150,6 +150,47 @@ where
     result
 }
 
+pub unsafe fn get_default_render_device_id() -> Option<String> {
+    with_endpoint_volume(None, |device, _| Ok(get_device_id(device)))
+        .ok()
+        .flatten()
+}
+
+pub unsafe fn check_device_active_state(device_id: &str) -> Option<bool> {
+    let mut enumerator: *mut c_void = ptr::null_mut();
+    let hr = CoCreateInstance(
+        &CLSID_MMDEVICE_ENUMERATOR,
+        ptr::null_mut(),
+        CLSCTX_INPROC_SERVER,
+        &IID_IMMDEVICE_ENUMERATOR,
+        &mut enumerator,
+    );
+    if hr < 0 || enumerator.is_null() {
+        return None;
+    }
+
+    let mut device: *mut c_void = ptr::null_mut();
+    let enum_vtbl = *(enumerator as *const *const *const c_void);
+    let wide_id = to_wide(device_id);
+    let get_device: unsafe extern "system" fn(
+        *mut c_void,
+        *const u16,
+        *mut *mut c_void,
+    ) -> i32 = mem::transmute(*enum_vtbl.add(5));
+    let hr_dev = get_device(enumerator, wide_id.as_ptr(), &mut device);
+    if hr_dev < 0 || device.is_null() {
+        com_release(enumerator);
+        return None;
+    }
+
+    let active = get_device_state(device)
+        .ok()
+        .map(|s| s == DEVICE_STATE_ACTIVE);
+    com_release(device);
+    com_release(enumerator);
+    active
+}
+
 pub unsafe fn mute_for_screen_off(hwnd: HWND) -> bool {
     if !MUTE_ON_SCREEN_OFF.load(Ordering::SeqCst) {
         return false;
